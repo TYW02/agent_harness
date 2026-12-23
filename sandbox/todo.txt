@@ -1,0 +1,3 @@
+- Implement list_files, read_file, grep_search
+- Add permission gate tomorrow
+- Remember: cap read_file at 20 KB
