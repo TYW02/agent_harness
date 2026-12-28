@@ -55,7 +55,7 @@ def call_model_with_retry(messages: list[dict], tools: list[dict], max_retries: 
     for attempt in range(1, max_retries + 1):
         try:
             return client.chat.completions.create(
-                model="gemini-2.5-flash-lite",
+                model="gemini-3.8-flash", # gemini-2.5-flash-lite
                 temperature=0,
                 messages=messages,
                 tools=tools,
@@ -147,6 +147,9 @@ def run_agent(
         session_id: str | None = None,
         token_budget: int = 8000,
         timeout_s: int = 120,
+        tools_used: list[str] = [],
+        steps_taken = 0,
+        return_metrics = False
     ) -> str:
     run_id = uuid.uuid4().hex[:8]
     timestamp = datetime.now(timezone.utc).isoformat()
@@ -169,11 +172,20 @@ def run_agent(
     call_counts: dict[tuple[str, str], int] = {}
 
     for step in range(1, max_steps + 1):
+        steps_taken = step
         elapsed = time.time() - start_time
         if elapsed > timeout_s:
             msg_out = f"Stopped: run exceeded timeout of {timeout_s}s (elapsed {elapsed:.1f}s)."
             save_trace(run_id, timestamp, messages)
             save_session(session)
+            if return_metrics:
+                return {
+                    "run_id": run_id,
+                    "answer": msg_out,
+                    "steps": steps_taken,
+                    "tokens": estimate_tokens(messages),
+                    "tools_used": tools_used
+                }
             return msg_out
 
         messages = compact_messages(messages, client)
@@ -190,9 +202,18 @@ def run_agent(
         try:
             response = call_model_with_retry(messages, get_tool_schemas())
         except RuntimeError as e:
+            msg_out = f"Stopped: {e}"
             save_trace(run_id, timestamp, messages)
             save_session(session)
-            return f"Stopped: {e}"
+            if return_metrics:
+                return {
+                    "run_id": run_id,
+                    "answer": msg_out,
+                    "steps": steps_taken,
+                    "tokens": estimate_tokens(messages),
+                    "tools_used": tools_used,
+                }
+            return msg_out
 
         msg = response.choices[0].message
 
@@ -205,12 +226,22 @@ def run_agent(
             save_trace(run_id, timestamp, messages)
             session_path = save_session(session)
             print(f"\n[session saved: {session_path}]")
-            return msg.content or ""
+            final_text =  msg.content or ""
+            if return_metrics:
+                return {
+                    "run_id": run_id,
+                    "answer": final_text,
+                    "steps": steps_taken,
+                    "tokens": est_tokens,
+                    "tools_used": tools_used
+                }
+            return final_text
 
         messages.append(msg.model_dump(exclude_none=True))
 
         for tc in msg.tool_calls:
             name = tc.function.name
+            tools_used.append(name)
             raw_args = tc.function.arguments
 
             sig = (name, raw_args)
